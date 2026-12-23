@@ -83,8 +83,8 @@ window.__ModuleLoader__.load({
       ], { duration: SPIN_MS, easing: 'linear', iterations: Infinity })
       const stopSpin = (spin) => spin?.cancel()
       const stuckTick = (button) => animateIcon(button, [
-        { transform: 'rotate(0deg)' }, { transform: 'rotate(14deg)' },
-        { transform: 'rotate(2deg)' }, { transform: 'rotate(0deg)' },
+        { transform: 'rotate(0deg)' }, { transform: 'rotate(28deg)' },
+        { transform: 'rotate(4deg)' }, { transform: 'rotate(0deg)' },
       ], { duration: 420, easing: 'ease-out', iterations: 1 })
 
       const activeTriggers = new WeakSet()

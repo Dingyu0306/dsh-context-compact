@@ -227,6 +227,8 @@ test('busy means queued: the ring only twitches briefly and does not poll', asyn
     assert.equal(env.animations[1].options.iterations, 1)
     assert.equal(env.animations[1].options.duration, 420)
     assert.notEqual(env.animations[1].keyframes[1].transform, 'rotate(360deg)')
+    assert.equal(env.animations[1].keyframes[1].transform, 'rotate(28deg)', 'stuck tick amplitude is doubled from 14deg')
+    assert.equal(env.animations[1].keyframes[2].transform, 'rotate(4deg)')
   } finally {
     env.cleanup()
   }

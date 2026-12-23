@@ -2,7 +2,7 @@
   "name": "dsh-context-compact",
   "version": "0.1.0",
   "private": true,
-  "description": "双击输入区的上下文占用环（百分比按钮）直接执行 /compact，压缩中环持续转圈、完成停止；忙碌只能排队时轻轻动一下就停；单击确认后再打开详情面板。",
+  "description": "双击输入区的上下文占用环（百分比按钮）直接执行 /compact，压缩中环持续转圈、完成停止；忙碌只能排队时抖一下（最大 28°）就停；单击确认后再打开详情面板。",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "main": "./index.js",
