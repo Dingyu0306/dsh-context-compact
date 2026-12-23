@@ -4,9 +4,10 @@
  * 输入区那个「上下文占用环 + 百分比」按钮：
  *   单击先等 500ms 确认不是双击，再重放一次原生 click 展开上下文明细面板；
  *   500ms 内第二次点击会取消待重放的单击（所以详情面板不打开），
- *   同时 POST /context-compact/api/compact {sessionId} 直接触发压缩，
- *   并让上下文环转一圈作为可见反馈。
- *   不弹确认；反馈就是环转一圈、对话里的 /compact 命令卡片和环上百分比的变化。
+ *   同时 POST /context-compact/api/compact {sessionId} 直接触发压缩。
+ *   触发时空闲就立刻压缩：上下文环持续转圈，压缩结束后停止；如果会话正忙、
+ *   只能排队，就只轻轻动弹一下再停下（模拟“现在转不动”）。
+ *   不弹确认；反馈就是环的转动、对话里的 /compact 命令卡片和环上百分比的变化。
  *
  * Host 判忙：空闲就直接 /compact；正在工作就排队，等这一轮结束自动 /compact；
  * 已经在压缩中则忽略重复触发（不会出现失败的命令卡片）。
@@ -24,8 +25,10 @@ window.__ModuleLoader__.load({
     Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' })
 
     const COMPACT_URL = '/context-compact/api/compact'
+    const STATUS_URL = '/context-compact/api/status'
     const DOUBLE_CLICK_MS = 500
     const SPIN_MS = 650
+    const SPIN_POLL_MS = 400
 
     function svc(ctx, name) {
       if (ctx === undefined || ctx === null) return undefined
@@ -76,56 +79,110 @@ window.__ModuleLoader__.load({
     function apply(ctx) {
       console.info('[context-compact] client applied')
 
-      const triggerCompact = (button) => {
-        const sessionId = currentSessionId(ctx)
-        if (sessionId === null) {
-          console.warn('[context-compact] 取不到当前会话 id，未触发 /compact')
-          return
+      const isCompactionStillActive = async (sessionId) => {
+        try {
+          const response = await fetch(`${STATUS_URL}?sessionId=${encodeURIComponent(sessionId)}`, { cache: 'no-store' })
+          if (!response.ok) return false
+          const payload = await response.json()
+          return payload !== null && payload.ok === true && payload.active === true
+        } catch (error) {
+          console.warn('[context-compact] 状态查询失败', error)
+          return false
         }
-        fetch(COMPACT_URL, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sessionId }),
-        })
-          .then(async (response) => {
-            let payload = null
-            try {
-              payload = await response.json()
-            } catch {
-              payload = null
-            }
-            if (payload !== null && payload.ok === true) {
-              const state = payload.queued === true ? '已排队，空闲后自动压缩' : payload.active === true ? '已有压缩在进行，忽略本次触发' : '已触发 /compact'
-              console.info('[context-compact]', state, payload.result ?? '', sessionId)
-            } else {
-              console.warn('[context-compact] 触发失败', payload ?? 'HTTP ' + response.status)
-            }
-          })
-          .catch((error) => {
-            console.warn('[context-compact] 请求失败', error)
-          })
+      }
+
+      const waitUntilCompactionEnds = async (sessionId) => {
+        while (await isCompactionStillActive(sessionId)) {
+          await new Promise((resolve) => setTimeout(resolve, SPIN_POLL_MS))
+        }
       }
 
       const iconSpins = new WeakMap()
-      const spinContextIcon = (button) => {
+      const animateIcon = (button, keyframes, options) => {
         const icon = button.querySelector('svg[viewBox="0 0 14 14"]') || button.querySelector('svg')
-        if (icon === null || icon === undefined || typeof icon.animate !== 'function') return
+        if (icon === null || icon === undefined || typeof icon.animate !== 'function') return null
         try {
           icon.style.transformOrigin = 'center'
           icon.style.transformBox = 'fill-box'
           const previous = iconSpins.get(icon)
           if (previous !== undefined) previous.cancel()
-          const animation = icon.animate(
-            [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
-            { duration: SPIN_MS, easing: 'cubic-bezier(0.3, 0.7, 0.3, 1)', iterations: 1 },
-          )
+          const animation = icon.animate(keyframes, options)
           iconSpins.set(icon, animation)
           const done = () => {
             if (iconSpins.get(icon) === animation) iconSpins.delete(icon)
           }
           animation.finished.then(done, done)
+          return { icon, animation }
         } catch (error) {
           console.warn('[context-compact] 图标旋转动画失败', error)
+          return null
+        }
+      }
+
+      const startSpin = (button) => animateIcon(
+        button,
+        [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
+        { duration: SPIN_MS, easing: 'linear', iterations: Infinity },
+      )
+
+      const stopSpin = (spin) => {
+        if (spin === null) return
+        if (iconSpins.get(spin.icon) === spin.animation) iconSpins.delete(spin.icon)
+        spin.animation.cancel()
+      }
+
+      const stuckTick = (button) => animateIcon(
+        button,
+        [
+          { transform: 'rotate(0deg)' },
+          { transform: 'rotate(14deg)' },
+          { transform: 'rotate(2deg)' },
+          { transform: 'rotate(0deg)' },
+        ],
+        { duration: 420, easing: 'ease-out', iterations: 1 },
+      )
+
+      const activeTriggers = new WeakSet()
+      const triggerCompact = async (button) => {
+        if (activeTriggers.has(button)) return
+        const sessionId = currentSessionId(ctx)
+        if (sessionId === null) {
+          console.warn('[context-compact] 取不到当前会话 id，未触发 /compact')
+          return
+        }
+        activeTriggers.add(button)
+        let spin = startSpin(button)
+        try {
+          const response = await fetch(COMPACT_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId }),
+          })
+          let payload = null
+          try {
+            payload = await response.json()
+          } catch {
+            payload = null
+          }
+          if (payload !== null && payload.ok === true) {
+            const state = payload.queued === true ? '已排队，空闲后自动压缩' : payload.active === true ? '已有压缩在进行，忽略本次触发' : '已触发 /compact'
+            console.info('[context-compact]', state, payload.result ?? '', sessionId)
+            if (payload.queued === true) {
+              // 会话正忙：压缩只能排队，图标轻轻动一下就停，表示「现在转不动」。
+              stopSpin(spin)
+              spin = null
+              stuckTick(button)
+              return
+            }
+            if (payload.active === true) await waitUntilCompactionEnds(sessionId)
+          } else {
+            console.warn('[context-compact] 触发失败', payload ?? 'HTTP ' + response.status)
+          }
+        } catch (error) {
+          console.warn('[context-compact] 请求失败', error)
+        } finally {
+          stopSpin(spin)
+          activeTriggers.delete(button)
         }
       }
 
@@ -167,7 +224,6 @@ window.__ModuleLoader__.load({
           event.preventDefault()
           event.stopPropagation()
           if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation()
-          spinContextIcon(button)
           triggerCompact(button)
           return
         }

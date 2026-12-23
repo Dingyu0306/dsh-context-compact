@@ -229,9 +229,33 @@ export function apply(ctx) {
     return startCompact(agent, sessionId, reason)
   }
 
+  /** What the client polling loop needs: queued, starting, or maintenance compaction still active. */
+  const compactionStatus = (sessionId) => {
+    const queued = pending.has(sessionId)
+    const ownRunning = running.has(sessionId)
+    let maintenance = false
+    try {
+      maintenance = isCompacting(ctx.agents.get(sessionId))
+    } catch {
+      /* no live agent: queued/running flags still answer */
+    }
+    return {
+      ok: true,
+      active: queued || ownRunning || maintenance,
+      queued,
+      running: ownRunning || maintenance,
+    }
+  }
+
   const handle = async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://dsh.internal')
     try {
+      if (url.pathname === `${API_PREFIX}/status`) {
+        if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+        const sessionId = url.searchParams.get('sessionId') ?? ''
+        if (sessionId === '') return sendJson(res, 400, { ok: false, error: 'sessionId is required' })
+        return sendJson(res, 200, compactionStatus(sessionId))
+      }
       if (url.pathname === `${API_PREFIX}/compact`) {
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
         let body

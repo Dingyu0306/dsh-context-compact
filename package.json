@@ -2,7 +2,7 @@
   "name": "dsh-context-compact",
   "version": "0.1.0",
   "private": true,
-  "description": "双击输入区的上下文占用环（百分比按钮）直接执行 /compact，双击时环转一圈作为反馈；单击确认后再打开详情面板；会话正在工作时排队，等空闲后自动压缩；已有压缩在进行时不重复触发。",
+  "description": "双击输入区的上下文占用环（百分比按钮）直接执行 /compact，压缩中环持续转圈、完成停止；忙碌只能排队时轻轻动一下就停；单击确认后再打开详情面板。",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "main": "./index.js",
@@ -27,7 +27,7 @@
     }
   },
   "scripts": {
-    "test": "node --test client.test.mjs"
+    "test": "node --test client.test.mjs server.test.mjs"
   },
   "engines": {
     "dsh": "^0.3.0-rc.2",
