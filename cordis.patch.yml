@@ -1,0 +1,4 @@
+# 双击上下文占用环直接压缩：Host 负责执行 /compact 与排队，客户端负责双击识别与请求。
+- insert:
+    - id: context-compact
+      name: dsh-context-compact
