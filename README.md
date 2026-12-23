@@ -19,6 +19,8 @@
 
 客户端点击/转圈逻辑与 Host status 路由：`npm test`。
 
+当前版本要求 DSH `^0.4.0-alpha.1`（0.3 用户使用 0.1.0）。
+
 ## 许可
 
 本仓库以 **MITNC-1.0**（MIT + NO CLAUDE License）提供，全文见 [LICENSE](LICENSE)。这是一个 source-available 的自定义许可，不是 OSI 开源许可证。
