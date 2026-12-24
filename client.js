@@ -53,7 +53,7 @@ window.__ModuleLoader__.load({
           const response = await fetch(`${STATUS_URL}?sessionId=${encodeURIComponent(sessionId)}`, { cache: 'no-store' })
           if (!response.ok) return false
           const payload = await response.json()
-          return payload?.ok === true && payload.active === true
+          return payload?.ok === true && payload.running === true
         } catch (error) {
           console.warn('[context-compact] 状态查询失败', error)
           return false
@@ -87,6 +87,68 @@ window.__ModuleLoader__.load({
         { transform: 'rotate(4deg)' }, { transform: 'rotate(0deg)' },
       ], { duration: 420, easing: 'ease-out', iterations: 1 })
 
+      // 转圈是「这个会话的压缩还在跑」的状态，不是某个按钮节点的一次性动画。
+      // 切会话会重建上下文环的 DOM，新按钮要按还在进行的会话重新挂上动画。
+      const activeSessions = new Set()
+      const triggerRequests = new Map()
+      let spinState = null
+      let watching = false
+
+      const isVisible = (element) => {
+        if (element?.isConnected === false) return false
+        if (typeof element?.checkVisibility === 'function') return element.checkVisibility()
+        if (typeof element?.getClientRects === 'function') return element.getClientRects().length > 0
+        return true
+      }
+
+      const findTrigger = () => {
+        try {
+          if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+            for (const candidate of document.querySelectorAll('button[aria-haspopup="dialog"]')) {
+              if (isVisible(candidate) && isContextTrigger(candidate)) return candidate
+            }
+          }
+        } catch (error) {
+          console.warn('[context-compact] 查找上下文按钮失败', error)
+        }
+        return null
+      }
+
+      const syncSpinner = () => {
+        const sessionId = currentSessionId(ctx)
+        const shouldSpin = sessionId !== null && activeSessions.has(sessionId)
+        const button = shouldSpin ? findTrigger() : null
+        if (spinState !== null && (spinState.button !== button || !shouldSpin)) {
+          stopSpin(spinState.animation)
+          spinState = null
+        }
+        if (shouldSpin && button !== null && spinState === null) {
+          spinState = { button, animation: startSpin(button) }
+        }
+      }
+
+      const watchLoop = async () => {
+        watching = true
+        try {
+          while (activeSessions.size > 0) {
+            await wait(SPIN_POLL_MS)
+            for (const sessionId of [...activeSessions]) {
+              if ((triggerRequests.get(sessionId) ?? 0) > 0) continue
+              if (!(await isCompactionStillActive(sessionId))) activeSessions.delete(sessionId)
+            }
+            syncSpinner()
+          }
+        } finally {
+          watching = false
+          syncSpinner()
+          if (activeSessions.size > 0) watchCompactions()
+        }
+      }
+      const watchCompactions = () => {
+        if (watching) return
+        void watchLoop()
+      }
+
       const activeTriggers = new WeakSet()
       const triggerCompact = async (button) => {
         if (activeTriggers.has(button)) return
@@ -96,7 +158,10 @@ window.__ModuleLoader__.load({
           return
         }
         activeTriggers.add(button)
-        let spin = startSpin(button)
+        activeSessions.add(sessionId)
+        triggerRequests.set(sessionId, (triggerRequests.get(sessionId) ?? 0) + 1)
+        syncSpinner()
+        watchCompactions()
         try {
           const response = await fetch(COMPACT_URL, {
             method: 'POST',
@@ -108,22 +173,27 @@ window.__ModuleLoader__.load({
             const state = payload.queued === true ? '已排队，空闲后自动压缩' : payload.active === true ? '已有压缩在进行，忽略本次触发' : '已触发 /compact'
             console.info('[context-compact]', state, payload.result ?? '', sessionId)
             if (payload.queued === true) {
-              stopSpin(spin)
-              spin = null
-              stuckTick(button)
+              activeSessions.delete(sessionId)
+              syncSpinner()
+              const visible = currentSessionId(ctx) === sessionId ? findTrigger() : null
+              if (visible !== null) stuckTick(visible)
               return
             }
-            if (payload.active === true) {
-              while (await isCompactionStillActive(sessionId)) await wait(SPIN_POLL_MS)
-            }
+            if (payload.active !== true) activeSessions.delete(sessionId)
           } else {
             console.warn('[context-compact] 触发失败', payload ?? 'HTTP ' + response.status)
+            activeSessions.delete(sessionId)
           }
         } catch (error) {
           console.warn('[context-compact] 请求失败', error)
+          activeSessions.delete(sessionId)
         } finally {
-          stopSpin(spin)
+          const left = (triggerRequests.get(sessionId) ?? 1) - 1
+          if (left > 0) triggerRequests.set(sessionId, left)
+          else triggerRequests.delete(sessionId)
           activeTriggers.delete(button)
+          syncSpinner()
+          if (activeSessions.size > 0) watchCompactions()
         }
       }
 

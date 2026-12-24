@@ -13,6 +13,14 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+async function waitFor(check, timeout = 2500) {
+  const deadline = Date.now() + timeout
+  while (!check()) {
+    if (Date.now() > deadline) assert.fail('timed out waiting for condition')
+    await sleep(20)
+  }
+}
+
 function jsonResponse(payload, status = 200) {
   return {
     ok: status >= 200 && status < 300,
@@ -27,11 +35,13 @@ function makeHarness(fetchHandler) {
   const animations = []
   let open = false
   let cleanup = null
+  const ui = { sessionKey: 'session-test', buttons: [] }
 
-  const svg = {
-    style: {},
-    animate(keyframes, options) {
-      const record = { keyframes, options, cancelled: false }
+  function createButton() {
+    const svg = {
+      style: {},
+      animate(keyframes, options) {
+      const record = { keyframes, options, cancelled: false, target: svg }
       record.animation = {
         finished: new Promise((resolve) => { record.resolve = resolve }),
         cancel() {
@@ -64,6 +74,12 @@ function makeHarness(fetchHandler) {
       dispatch(this, 0)
     },
   }
+    return { button, svg }
+  }
+  const initialButton = createButton()
+  const button = initialButton.button
+  const svg = initialButton.svg
+  ui.buttons = [button]
 
   const window = {
     addEventListener(type, listener, capture) {
@@ -73,11 +89,16 @@ function makeHarness(fetchHandler) {
       if (type === 'click' && capture === true && listeners.get(type) === listener) listeners.delete(type)
     },
   }
+  const documentStub = {
+    querySelectorAll() {
+      return ui.buttons.filter((candidate) => candidate.isConnected !== false)
+    },
+  }
 
   const ctx = {
     get(name) {
       if (name !== 'uiSession') return undefined
-      return { adapter: { current: { getSnapshot: () => ({ key: 'session-test' }) } } }
+      return { adapter: { current: { getSnapshot: () => ({ key: ui.sessionKey }) } } }
     },
     effect(fn) {
       cleanup = fn()
@@ -104,13 +125,15 @@ function makeHarness(fetchHandler) {
     event.target = target
     const handler = listeners.get('click')
     if (handler !== undefined) handler(event)
-    if (target === button && !event.stopped && event.immediateStops === 0) open = !open
+    if (ui.buttons.includes(target) && !event.stopped && event.immediateStops === 0) open = !open
     return event
   }
 
   const oldWindow = globalThis.window
   const oldFetch = globalThis.fetch
+  const oldDocument = globalThis.document
   globalThis.window = window
+  globalThis.document = documentStub
   globalThis.fetch = async (url, init = {}) => {
     fetchCalls.push({ url, init, body: init.body ? JSON.parse(init.body) : null })
     if (fetchHandler !== undefined) return fetchHandler(url, init)
@@ -120,6 +143,14 @@ function makeHarness(fetchHandler) {
   const mod = definition.factory(() => ({}))
   mod.apply(ctx)
 
+  function switchSession(key) {
+    for (const old of ui.buttons) old.isConnected = false
+    ui.sessionKey = key
+    const fresh = createButton()
+    ui.buttons = [fresh.button]
+    return fresh.button
+  }
+
   return {
     button,
     svg,
@@ -127,10 +158,12 @@ function makeHarness(fetchHandler) {
     animations,
     isOpen: () => open,
     dispatch,
+    switchSession,
     cleanup() {
       cleanup?.()
       globalThis.window = oldWindow
       globalThis.fetch = oldFetch
+      globalThis.document = oldDocument
     },
   }
 }
@@ -200,11 +233,54 @@ test('an already-compacting session keeps spinning while status is active, then 
     env.dispatch(env.button, 1)
     env.dispatch(env.button, 2)
     await sleep(60)
-    assert.equal(statusCalls, 1)
     assert.equal(env.animations[0].cancelled, false, 'still spinning while the status says active')
-    await sleep(500)
-    assert.equal(statusCalls, 2)
+    await waitFor(() => statusCalls >= 1)
+    assert.equal(env.animations[0].cancelled, false, 'still spinning after a status check says active')
+    await waitFor(() => env.animations[0].cancelled === true)
+    assert.ok(statusCalls >= 2)
     assert.equal(env.animations[0].cancelled, true, 'stops once status reports inactive')
+  } finally {
+    env.cleanup()
+  }
+})
+
+test('switching away and back mid-compaction resumes the spin on the recreated context ring', async () => {
+  let finishPost
+  const postGate = new Promise((resolve) => { finishPost = resolve })
+  const env = makeHarness(async (url, init) => {
+    if (url === '/context-compact/api/compact' && init.method === 'POST') {
+      await postGate
+      return jsonResponse({ ok: true, queued: false, active: false, result: '已压缩' })
+    }
+    throw new Error(`unexpected fetch ${url}`)
+  })
+  try {
+    env.dispatch(env.button, 1)
+    env.dispatch(env.button, 2)
+    await sleep(30)
+    assert.equal(env.animations.length, 1)
+    assert.equal(env.animations[0].target, env.svg)
+    assert.equal(env.animations[0].cancelled, false)
+
+    // 会话切换会重建上下文环：旧按钮离场，另一个会话拿到自己的新按钮。
+    const other = env.switchSession('session-other')
+    const otherSvg = other.querySelector('svg')
+    await sleep(450)
+    assert.equal(env.animations[0].cancelled, true, 'the old session button stops spinning')
+    assert.equal(env.animations.filter((record) => record.target === otherSvg).length, 0, 'another session must not spin')
+
+    // 切回仍在压缩的原会话：DOM 节点是新的，压缩状态还在，应恢复转圈。
+    const back = env.switchSession('session-test')
+    const backSvg = back.querySelector('svg')
+    await waitFor(() => env.animations.some((record) => record.target === backSvg))
+    const resumed = env.animations.find((record) => record.target === backSvg)
+    assert.equal(resumed.options.iterations, Infinity)
+    assert.equal(resumed.options.duration, 650)
+    assert.equal(resumed.cancelled, false)
+
+    finishPost()
+    await waitFor(() => resumed.cancelled === true)
+    assert.equal(resumed.cancelled, true, 'the resumed spinner stops when compaction ends')
   } finally {
     env.cleanup()
   }
